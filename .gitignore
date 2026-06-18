@@ -1,0 +1,13 @@
+build/
+.gradle/
+.idea/
+*.iml
+*.jar
+*.class
+*.log
+.DS_Store
+*.swp
+*.swo
+*~
+.env
+.env.local
