@@ -12,7 +12,7 @@ import org.keycloak.models.UserModel;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.util.Map;
+import java.util.HashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -29,9 +29,6 @@ class EmailDispatchServiceTest {
     private RealmModel realm;
     
     @Mock
-    private UserModel userModel;
-    
-    @Mock
     private EmailSenderProvider emailSenderProvider;
     
     private EmailDispatchService emailDispatchService;
@@ -41,47 +38,47 @@ class EmailDispatchServiceTest {
     @BeforeEach
     void setUp() {
         when(session.getProvider(EmailSenderProvider.class)).thenReturn(emailSenderProvider);
-        when(userModel.getEmail()).thenReturn(TEST_EMAIL);
+        when(realm.getSmtpConfig()).thenReturn(new HashMap<>());
         emailDispatchService = new EmailDispatchService(session, realm);
     }
     
     @Test
     void testSendOtpEmail_Success() throws Exception {
-        doNothing().when(emailSenderProvider).send(any(java.util.Map.class), eq(userModel), anyString(), anyString(), anyString());
+        doNothing().when(emailSenderProvider).send(any(), any(UserModel.class), anyString(), anyString(), any());
         
-        emailDispatchService.sendOtpEmail(userModel, TEST_OTP);
+        emailDispatchService.sendOtpEmail(TEST_EMAIL, TEST_OTP);
         
         verify(emailSenderProvider, times(1)).send(
-                any(java.util.Map.class),
-                eq(userModel),
-                contains("Atomity Authentication Code"),
+                any(),
+                any(UserModel.class),
+                contains("Verification Code"),
                 contains(TEST_OTP),
-                contains(TEST_OTP)
+                isNull()
         );
     }
     
     @Test
     void testSendOtpEmail_ThrowsExceptionOnProviderFailure() throws Exception {
         doThrow(new RuntimeException("SMTP connection failed"))
-                .when(emailSenderProvider).send(any(java.util.Map.class), any(UserModel.class), anyString(), anyString(), anyString());
+                .when(emailSenderProvider).send(any(), any(UserModel.class), anyString(), anyString(), any());
         
-        assertThrows(Exception.class, () -> emailDispatchService.sendOtpEmail(userModel, TEST_OTP));
+        assertThrows(Exception.class, () -> emailDispatchService.sendOtpEmail(TEST_EMAIL, TEST_OTP));
         
-        verify(emailSenderProvider, times(1)).send(any(java.util.Map.class), eq(userModel), anyString(), anyString(), anyString());
+        verify(emailSenderProvider, times(1)).send(any(), any(UserModel.class), anyString(), anyString(), any());
     }
     
     @Test
     void testSendOtpEmail_SendsCorrectEmailFormat() throws Exception {
-        doNothing().when(emailSenderProvider).send(any(java.util.Map.class), eq(userModel), anyString(), anyString(), anyString());
+        doNothing().when(emailSenderProvider).send(any(), any(UserModel.class), anyString(), anyString(), any());
         
-        assertDoesNotThrow(() -> emailDispatchService.sendOtpEmail(userModel, TEST_OTP));
+        assertDoesNotThrow(() -> emailDispatchService.sendOtpEmail(TEST_EMAIL, TEST_OTP));
         
         verify(emailSenderProvider).send(
-                any(java.util.Map.class),
-                eq(userModel),
-                argThat(subject -> subject.contains("Atomity")),
-                argThat(text -> text.contains(TEST_OTP)),
-                argThat(html -> html.contains(TEST_OTP) && html.contains("html"))
+                any(),
+                any(UserModel.class),
+                argThat(subject -> subject != null && subject.contains("Verification")),
+                argThat(text -> text != null && text.contains(TEST_OTP)),
+                isNull()
         );
     }
 }

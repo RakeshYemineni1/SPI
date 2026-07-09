@@ -8,10 +8,10 @@ QUICK START (5 MINUTES)
    $ cd /home/rakesh/keycloak/providers
    $ gradle clean jar
    
-   Output: build/libs/atomity-keycloak-otp-1.0.0.jar
+   Output: build/libs/atomity-keycloak-otp-1.0.1.jar
 
 2. DEPLOY TO KEYCLOAK
-   $ cp build/libs/atomity-keycloak-otp-1.0.0.jar $KEYCLOAK_HOME/providers/
+   $ cp build/libs/atomity-keycloak-otp-1.0.1.jar $KEYCLOAK_HOME/providers/
    $ cd $KEYCLOAK_HOME
    $ ./kc.sh build
    $ ./kc.sh start

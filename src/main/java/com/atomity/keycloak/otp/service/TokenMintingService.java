@@ -19,17 +19,7 @@ public class TokenMintingService {
     private final RealmModel realm;
     private final OtpConfig config;
     
-    public class TokenPair {
-        public final String accessToken;
-        public final String refreshToken;
-        public final long expiresIn;
-        
-        public TokenPair(String accessToken, String refreshToken, long expiresIn) {
-            this.accessToken = accessToken;
-            this.refreshToken = refreshToken;
-            this.expiresIn = expiresIn;
-        }
-    }
+    public record TokenPair(String accessToken, String refreshToken, long expiresIn) {}
     
     public TokenMintingService(KeycloakSession session, RealmModel realm, OtpConfig config) {
         this.session = session;
@@ -40,6 +30,7 @@ public class TokenMintingService {
     public TokenPair mintTokens(UserModel user) {
         try {
             ClientModel client = getOrCreateClient();
+            session.getContext().setClient(client);
             UserSessionModel userSession = session.sessions().createUserSession(
                 realm,
                 user,
@@ -55,6 +46,9 @@ public class TokenMintingService {
             TokenManager tokenManager = new TokenManager();
             EventBuilder eventBuilder = new EventBuilder(realm, session);
             org.keycloak.representations.AccessToken accessToken = tokenManager.createClientAccessToken(session, realm, client, user, userSession, clientSessionCtx);
+            String issuer = org.keycloak.services.Urls.realmIssuer(session.getContext().getUri().getBaseUri(), realm.getName());
+            accessToken.issuer(issuer);
+            
             AccessTokenResponse tokenResponse = tokenManager
                 .responseBuilder(realm, client, eventBuilder, session, userSession, clientSessionCtx)
                 .accessToken(accessToken)
@@ -69,10 +63,10 @@ public class TokenMintingService {
     }
     
     private ClientModel getOrCreateClient() {
-        ClientModel client = realm.getClientByClientId(config.getClientId());
+        ClientModel client = realm.getClientByClientId(config.clientId());
         if (client != null) {
             return client;
         }
-        throw new RuntimeException("Client " + config.getClientId() + " not found in realm");
+        throw new RuntimeException("Client " + config.clientId() + " not found in realm");
     }
 }

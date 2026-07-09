@@ -74,10 +74,11 @@ print_step "Waiting for email to arrive in MailHog..."
 OTP=""
 for attempt in {1..5}; do
     sleep 2
-    MAILHOG_RESPONSE=$(curl -s http://localhost:8025/api/messages 2>/dev/null || echo "[]")
+    MAILHOG_RESPONSE=$(curl -s http://localhost:8025/api/v1/messages 2>/dev/null || echo "[]")
     
     # Try to extract OTP from email body
-    OTP=$(echo "$MAILHOG_RESPONSE" | jq -r '.[] | select(.To[0].Address=="'"$EMAIL"'") | .Content.Body' 2>/dev/null | grep -oP '\d{6}' | head -1 || echo "")
+    MAILBOX=$(echo $EMAIL | cut -d@ -f1)
+    OTP=$(echo "$MAILHOG_RESPONSE" | jq -r '.[] | select(.To[0].Mailbox=="'"$MAILBOX"'") | .Content.Body' 2>/dev/null | grep -oP '\d{6}' | head -1 || echo "")
     
     if [ -n "$OTP" ]; then
         break

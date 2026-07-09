@@ -24,6 +24,7 @@ public class UserProvisioningService {
         var userProvider = session.users();
         UserModel user = userProvider.addUser(realm, email);
         user.setEmail(email);
+        user.setEnabled(true);
         user.setAttribute("jit_pending", java.util.List.of("true"));
         user.setAttribute("onboardingCompleted", java.util.List.of("false"));
         return user;
@@ -31,6 +32,7 @@ public class UserProvisioningService {
     
     public void completeVerification(UserModel user) {
         user.setEmailVerified(true);
+        user.setEnabled(true);
         assignCustomerRole(user);
         user.removeAttribute("jit_pending");
     }
@@ -45,6 +47,8 @@ public class UserProvisioningService {
         
         if (clientRole != null) {
             user.grantRole(clientRole);
+        } else {
+            org.jboss.logging.Logger.getLogger(UserProvisioningService.class).warn("Role 'CUSTOMER' not found in realm.");
         }
     }
 }

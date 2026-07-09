@@ -1,14 +1,18 @@
 package com.atomity.keycloak.otp.service;
 
 import com.atomity.keycloak.otp.config.OtpConfig;
-import org.keycloak.models.UserModel;
+import org.keycloak.models.KeycloakSession;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
+import org.jboss.logging.Logger;
 
 public class OtpManagementService {
+    private static final Logger LOGGER = Logger.getLogger(OtpManagementService.class);
     private static final String OTP_HASH_ATTR = "otp_hash";
     private static final String OTP_EXPIRY_ATTR = "otp_expiry";
     private static final String OTP_COOLDOWN_ATTR = "otp_cooldown";
@@ -23,46 +27,52 @@ public class OtpManagementService {
     
     public String generateOtp() {
         StringBuilder otp = new StringBuilder();
-        for (int i = 0; i < config.getOtpLength(); i++) {
+        for (int i = 0; i < config.otpLength(); i++) {
             otp.append(SECURE_RANDOM.nextInt(10));
         }
         return otp.toString();
     }
     
-    public void storeOtp(UserModel user, String otpCode) {
+    public void storeOtp(KeycloakSession session, String email, String otpCode) {
         long now = System.currentTimeMillis();
-        long expiryTime = now + config.getOtpLifetimeMs();
-        long cooldownTime = now + config.getResendCooldownMs();
+        long expiryTime = now + config.otpLifetimeMs();
+        long cooldownTime = now + config.resendCooldownMs();
         
         String otpHash = hashOtp(otpCode);
-        user.setAttribute(OTP_HASH_ATTR, java.util.List.of(otpHash));
-        user.setAttribute(OTP_EXPIRY_ATTR, java.util.List.of(String.valueOf(expiryTime)));
-        user.setAttribute(OTP_COOLDOWN_ATTR, java.util.List.of(String.valueOf(cooldownTime)));
-        user.setAttribute(OTP_ATTEMPTS_ATTR, java.util.List.of("0"));
+        
+        Map<String, String> data = new HashMap<>();
+        data.put(OTP_HASH_ATTR, otpHash);
+        data.put(OTP_EXPIRY_ATTR, String.valueOf(expiryTime));
+        data.put(OTP_COOLDOWN_ATTR, String.valueOf(cooldownTime));
+        data.put(OTP_ATTEMPTS_ATTR, "0");
+        
+        int ttlSeconds = (int) (config.otpLifetimeMs() / 1000) + 60; // Add 60s buffer
+        clearOtp(session, email);
+        session.singleUseObjects().put("otp:" + email, ttlSeconds, data);
     }
     
-    public boolean canRequestOtp(UserModel user) {
-        Optional<String> cooldownAttr = getFirstAttribute(user, OTP_COOLDOWN_ATTR);
-        if (cooldownAttr.isEmpty()) {
+    public boolean canRequestOtp(KeycloakSession session, String email) {
+        Map<String, String> data = session.singleUseObjects().get("otp:" + email);
+        if (data == null || !data.containsKey(OTP_COOLDOWN_ATTR)) {
             return true;
         }
         
         try {
-            long cooldownTime = Long.parseLong(cooldownAttr.get());
+            long cooldownTime = Long.parseLong(data.get(OTP_COOLDOWN_ATTR));
             return System.currentTimeMillis() >= cooldownTime;
         } catch (NumberFormatException e) {
             return true;
         }
     }
     
-    public long getRemainingCooldownMs(UserModel user) {
-        Optional<String> cooldownAttr = getFirstAttribute(user, OTP_COOLDOWN_ATTR);
-        if (cooldownAttr.isEmpty()) {
+    public long getRemainingCooldownMs(KeycloakSession session, String email) {
+        Map<String, String> data = session.singleUseObjects().get("otp:" + email);
+        if (data == null || !data.containsKey(OTP_COOLDOWN_ATTR)) {
             return 0L;
         }
         
         try {
-            long cooldownTime = Long.parseLong(cooldownAttr.get());
+            long cooldownTime = Long.parseLong(data.get(OTP_COOLDOWN_ATTR));
             long remaining = cooldownTime - System.currentTimeMillis();
             return Math.max(0L, remaining);
         } catch (NumberFormatException e) {
@@ -70,85 +80,63 @@ public class OtpManagementService {
         }
     }
     
-    public boolean isOtpValid(UserModel user) {
-        Optional<String> expiryAttr = getFirstAttribute(user, OTP_EXPIRY_ATTR);
-        if (expiryAttr.isEmpty()) {
+    public boolean verifyOtp(KeycloakSession session, String email, String providedCode) {
+        Map<String, String> data = session.singleUseObjects().get("otp:" + email);
+        if (data == null) {
+            LOGGER.warn("Verify OTP failed: No data found in singleUseObjects for email " + email);
+            return false;
+        }
+        if (!data.containsKey(OTP_EXPIRY_ATTR) || !data.containsKey(OTP_HASH_ATTR)) {
+            LOGGER.warn("Verify OTP failed: Missing attributes in singleUseObjects for email " + email);
             return false;
         }
         
         try {
-            long expiryTime = Long.parseLong(expiryAttr.get());
-            return System.currentTimeMillis() < expiryTime;
+            long expiryTime = Long.parseLong(data.get(OTP_EXPIRY_ATTR));
+            if (System.currentTimeMillis() >= expiryTime) {
+                clearOtp(session, email);
+                return false;
+            }
         } catch (NumberFormatException e) {
-            return false;
-        }
-    }
-    
-    public boolean verifyOtp(UserModel user, String providedCode) {
-        if (!isOtpValid(user)) {
-            clearOtp(user);
+            clearOtp(session, email);
             return false;
         }
         
-        Optional<String> storedHashAttr = getFirstAttribute(user, OTP_HASH_ATTR);
-        if (storedHashAttr.isEmpty()) {
-            return false;
-        }
-        
+        String storedHash = data.get(OTP_HASH_ATTR);
         String providedHash = hashOtp(providedCode);
-        boolean isValid = constantTimeEquals(storedHashAttr.get(), providedHash);
+        
+        LOGGER.infof("[DEBUG-OTP] Email: '%s', Provided Code: '%s', Stored Hash: '%s', Provided Hash: '%s'", email, providedCode, storedHash, providedHash);
+
+        boolean isValid = constantTimeEquals(storedHash, providedHash);
         
         if (!isValid) {
-            incrementFailedAttempts(user);
-            int attempts = getFailedAttempts(user);
-            
-            if (attempts >= config.getMaxFailedAttempts()) {
-                clearOtp(user);
+            LOGGER.warn("Verify OTP failed: Hash mismatch for email " + email);
+            int attempts = getFailedAttempts(data);
+            if (attempts + 1 >= config.maxFailedAttempts()) {
+                clearOtp(session, email);
+            } else {
+                Map<String, String> mutableData = new HashMap<>(data);
+                mutableData.put(OTP_ATTEMPTS_ATTR, String.valueOf(attempts + 1));
+                int ttlSeconds = (int) (config.otpLifetimeMs() / 1000) + 60;
+                clearOtp(session, email);
+                session.singleUseObjects().put("otp:" + email, ttlSeconds, mutableData);
             }
         }
         
         return isValid;
     }
     
-    public void clearOtp(UserModel user) {
-        user.removeAttribute(OTP_HASH_ATTR);
-        user.removeAttribute(OTP_EXPIRY_ATTR);
-        user.removeAttribute(OTP_COOLDOWN_ATTR);
-        user.removeAttribute(OTP_ATTEMPTS_ATTR);
+    public void clearOtp(KeycloakSession session, String email) {
+        session.singleUseObjects().remove("otp:" + email);
     }
     
-    public boolean isPendingWithExpiredOtp(UserModel user) {
-        var attributes = user.getAttributes();
-        if (attributes == null || !attributes.containsKey("jit_pending")) {
-            return false;
-        }
-        
-        var pendingValues = attributes.get("jit_pending");
-        if (pendingValues == null || pendingValues.isEmpty()) {
-            return false;
-        }
-        
-        String isPending = pendingValues.get(0);
-        if (!"true".equals(isPending)) {
-            return false;
-        }
-        
-        return !isOtpValid(user);
-    }
-    
-    private void incrementFailedAttempts(UserModel user) {
-        int currentAttempts = getFailedAttempts(user);
-        user.setAttribute(OTP_ATTEMPTS_ATTR, java.util.List.of(String.valueOf(currentAttempts + 1)));
-    }
-    
-    private int getFailedAttempts(UserModel user) {
-        Optional<String> attemptsAttr = getFirstAttribute(user, OTP_ATTEMPTS_ATTR);
-        if (attemptsAttr.isEmpty()) {
+    private int getFailedAttempts(Map<String, String> data) {
+        if (data == null || !data.containsKey(OTP_ATTEMPTS_ATTR)) {
             return 0;
         }
         
         try {
-            return Integer.parseInt(attemptsAttr.get());
+            return Integer.parseInt(data.get(OTP_ATTEMPTS_ATTR));
         } catch (NumberFormatException e) {
             return 0;
         }
@@ -168,19 +156,5 @@ public class OtpManagementService {
         byte[] aBytes = a.getBytes();
         byte[] bBytes = b.getBytes();
         return MessageDigest.isEqual(aBytes, bBytes);
-    }
-    
-    private Optional<String> getFirstAttribute(UserModel user, String attributeName) {
-        var attributes = user.getAttributes();
-        if (attributes == null || !attributes.containsKey(attributeName)) {
-            return Optional.empty();
-        }
-        
-        var values = attributes.get(attributeName);
-        if (values == null || values.isEmpty()) {
-            return Optional.empty();
-        }
-        
-        return Optional.of(values.get(0));
     }
 }

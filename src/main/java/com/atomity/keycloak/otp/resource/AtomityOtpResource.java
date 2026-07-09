@@ -22,7 +22,6 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import java.util.Optional;
 
-@Path("")
 @Vetoed
 public class AtomityOtpResource {
     
@@ -36,41 +35,34 @@ public class AtomityOtpResource {
     private final TokenMintingService tokenService;
     
     public AtomityOtpResource(KeycloakSession session, RealmModel realm, OtpConfig config) {
+        this(session, realm, config,
+             new OtpManagementService(config),
+             new UserProvisioningService(session, realm),
+             new EmailDispatchService(session, realm),
+             new TokenMintingService(session, realm, config));
+    }
+
+    AtomityOtpResource(KeycloakSession session, RealmModel realm, OtpConfig config,
+                       OtpManagementService otpService, UserProvisioningService userService,
+                       EmailDispatchService emailService, TokenMintingService tokenService) {
         this.session = session;
         this.realm = realm;
-        this.otpService = new OtpManagementService(config);
-        this.userService = new UserProvisioningService(session, realm);
-        this.emailService = new EmailDispatchService(session, realm);
-        this.tokenService = new TokenMintingService(session, realm, config);
+        this.otpService = otpService;
+        this.userService = userService;
+        this.emailService = emailService;
+        this.tokenService = tokenService;
     }
     
     @POST
-    @Path("/send")
+    @Path("send")
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     public Response sendOtp(SendOtpRequest request) {
         try {
             String email = request.email().toLowerCase().trim();
             
-            Optional<UserModel> existingUser = userService.getUserByEmail(email);
-            UserModel user;
-            boolean isNewUser = false;
-            
-            if (existingUser.isPresent()) {
-                user = existingUser.get();
-                
-                if (otpService.isPendingWithExpiredOtp(user)) {
-                    userService.deleteUser(user);
-                    user = userService.provisionUserJit(email);
-                    isNewUser = true;
-                }
-            } else {
-                user = userService.provisionUserJit(email);
-                isNewUser = true;
-            }
-            
-            if (!otpService.canRequestOtp(user)) {
-                long remainingMs = otpService.getRemainingCooldownMs(user);
+            if (!otpService.canRequestOtp(session, email)) {
+                long remainingMs = otpService.getRemainingCooldownMs(session, email);
                 long retryAfterSeconds = (remainingMs + 999) / 1000;
                 
                 return Response
@@ -84,15 +76,12 @@ public class AtomityOtpResource {
             }
             
             String otpCode = otpService.generateOtp();
-            otpService.storeOtp(user, otpCode);
+            LOGGER.infof("[DEBUG-SEND] Email: %s, Generated OTP: %s", email, otpCode);
+            otpService.storeOtp(session, email, otpCode);
             
             try {
-                emailService.sendOtpEmail(user, otpCode);
+                emailService.sendOtpEmail(email, otpCode);
             } catch (Exception e) {
-                otpService.clearOtp(user);
-                if (isNewUser) {
-                    userService.deleteUser(user);
-                }
                 LOGGER.error("Email dispatch failed", e);
                 return Response
                     .status(500)
@@ -126,7 +115,7 @@ public class AtomityOtpResource {
     }
     
     @POST
-    @Path("/verify")
+    @Path("verify")
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     public Response verifyOtp(VerifyOtpRequest request) {
@@ -134,39 +123,31 @@ public class AtomityOtpResource {
             String email = request.email().toLowerCase().trim();
             String code = request.code();
             
+            if (!otpService.verifyOtp(session, email, code)) {
+                return Response
+                    .status(401)
+                    .entity(new VerifyOtpResponse(
+                        "INVALID_OTP",
+                        "Invalid or expired OTP code",
+                        null,
+                        null,
+                        null,
+                        null
+                    ))
+                    .build();
+            }
+            
+            otpService.clearOtp(session, email);
+            
+            // OTP is valid! Now we either fetch the existing user or provision a new one JIT.
             Optional<UserModel> userOpt = userService.getUserByEmail(email);
+            UserModel user;
             if (userOpt.isEmpty()) {
-                return Response
-                    .status(401)
-                    .entity(new VerifyOtpResponse(
-                        "INVALID_OTP",
-                        "Invalid email or OTP",
-                        null,
-                        null,
-                        null,
-                        null
-                    ))
-                    .build();
+                user = userService.provisionUserJit(email);
+            } else {
+                user = userOpt.get();
             }
             
-            UserModel user = userOpt.get();
-            
-            boolean isValid = otpService.verifyOtp(user, code);
-            if (!isValid) {
-                return Response
-                    .status(401)
-                    .entity(new VerifyOtpResponse(
-                        "INVALID_OTP",
-                        "Invalid email or OTP",
-                        null,
-                        null,
-                        null,
-                        null
-                    ))
-                    .build();
-            }
-            
-            otpService.clearOtp(user);
             userService.completeVerification(user);
             
             TokenMintingService.TokenPair tokenPair = tokenService.mintTokens(user);
@@ -176,14 +157,17 @@ public class AtomityOtpResource {
                 .entity(new VerifyOtpResponse(
                     "SUCCESS",
                     "Authentication successful",
-                    tokenPair.accessToken,
-                    tokenPair.refreshToken,
-                    tokenPair.expiresIn,
+                    tokenPair.accessToken(),
+                    tokenPair.refreshToken(),
+                    tokenPair.expiresIn(),
                     "Bearer"
                 ))
                 .build();
         } catch (Exception e) {
             LOGGER.error("Verify OTP failed", e);
+            if (session.getTransactionManager() != null) {
+                session.getTransactionManager().setRollbackOnly();
+            }
             return Response
                 .status(500)
                 .entity(new VerifyOtpResponse(

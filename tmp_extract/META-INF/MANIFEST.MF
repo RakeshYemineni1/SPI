@@ -1,0 +1,6 @@
+Manifest-Version: 1.0
+Implementation-Title: atomity-keycloak-otp
+Implementation-Version: 1.0.1
+Specification-Title: Atomity OTP SPI
+Specification-Version: 1.0.1
+

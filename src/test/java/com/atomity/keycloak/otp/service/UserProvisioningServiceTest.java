@@ -79,6 +79,7 @@ class UserProvisioningServiceTest {
         
         assertEquals(userModel, result);
         verify(userModel).setEmail(TEST_EMAIL);
+        verify(userModel).setEnabled(true);
         verify(userModel).setAttribute("jit_pending", java.util.List.of("true"));
         verify(userModel).setAttribute("onboardingCompleted", java.util.List.of("false"));
     }

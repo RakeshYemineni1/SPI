@@ -8,8 +8,12 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.services.resource.RealmResourceProvider;
 import org.keycloak.services.resource.RealmResourceProviderFactory;
 
+import org.keycloak.models.utils.KeycloakModelUtils;
+import org.jboss.logging.Logger;
+
 public class AtomityOtpResourceProviderFactory implements RealmResourceProviderFactory {
     
+    private static final Logger LOGGER = Logger.getLogger(AtomityOtpResourceProviderFactory.class);
     public static final String PROVIDER_ID = "atomity-otp";
     
     @Override
